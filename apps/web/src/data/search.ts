@@ -39,25 +39,45 @@ export function search(filters: SearchFilters = {}): Entry[] {
   });
 
   const sort = filters.sort ?? "popular";
+  const now = Date.now();
   rows = [...rows].sort((a, b) => {
     if (sort === "newest") return a.dateAdded < b.dateAdded ? 1 : -1;
     if (sort === "title") return a.title.localeCompare(b.title);
-    return recommendedScore(b) - recommendedScore(a);
+    return recommendedScore(b, now) - recommendedScore(a, now);
   });
   return rows;
 }
 
-function recommendedScore(entry: Entry) {
-  const dateScore = Number.isNaN(Date.parse(entry.dateAdded || ""))
-    ? 0
-    : Date.parse(entry.dateAdded) / 86_400_000_000_000;
+const DAY_MS = 86_400_000;
+
+/**
+ * Bounded recency contribution for the "popular" ranking.
+ *
+ * Returns points that decay with the entry's age, using the same day buckets
+ * as the registry freshness score (see `packages/registry/src/quality.js`).
+ * The result is capped so recency stays comparable to the other ranking
+ * signals instead of dominating or — as the previous `epochMs / 8.64e13`
+ * expression did — collapsing to a negligible ~0.02 for every entry.
+ */
+export function recencyBonus(dateAdded: string | undefined, now: number): number {
+  if (!dateAdded) return 0;
+  const parsed = Date.parse(dateAdded);
+  if (Number.isNaN(parsed)) return 0;
+  const ageDays = Math.max(0, (now - parsed) / DAY_MS);
+  if (ageDays <= 180) return 12;
+  if (ageDays <= 365) return 8;
+  if (ageDays <= 730) return 4;
+  return 0;
+}
+
+function recommendedScore(entry: Entry, now: number) {
   return (
     (entry.packageVerified ? 20 : 0) +
     (entry.source === "first-party" ? 12 : entry.source === "source-backed" ? 8 : 0) +
     (entry.safetyNotes ? 6 : 0) +
     (entry.privacyNotes ? 4 : 0) +
     (entry.reviewed ? 4 : 0) +
-    dateScore
+    recencyBonus(entry.dateAdded, now)
   );
 }
 
